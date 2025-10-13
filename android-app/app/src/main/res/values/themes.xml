@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.M5StackBLE" parent="android:Theme.Material.Light">
+        <item name="android:colorPrimary">@color/m5stack_blue</item>
+        <item name="android:colorPrimaryDark">@color/purple_700</item>
+        <item name="android:colorAccent">@color/m5stack_green</item>
+        <item name="android:statusBarColor">@color/m5stack_blue</item>
+    </style>
+</resources>

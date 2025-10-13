@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">M5Stack BLE</string>
+    <string name="connection_status">연결 상태</string>
+    <string name="connected">연결됨</string>
+    <string name="disconnected">연결 안됨</string>
+    <string name="scanning">스캔 중...</string>
+    <string name="send_message">전송</string>
+    <string name="input_hint">메시지를 입력하세요...</string>
+    <string name="connect_button">M5Stack 연결하기</string>
+    <string name="disconnect_button">연결 해제</string>
+    <string name="permission_required">권한이 필요합니다</string>
+    <string name="bluetooth_disabled">Bluetooth를 켜주세요</string>
+    <string name="device_not_found">장치를 찾을 수 없습니다</string>
+    <string name="connection_failed">연결 실패</string>
+</resources>
