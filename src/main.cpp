@@ -1,94 +1,124 @@
 /*
- * M5Stack Core3 + LLM Module - BLE Assistant
+ * M5Stack Core3 - BLE Time & Chat System
  * 
- * This program connects to Android app via BLE (Bluetooth Low Energy) and sends LLM responses.
+ * This program:
+ * 1. Waits for Android app connection via BLE
+ * 2. Sends current time every 1 second to Android
+ * 3. Receives chat messages from Android and displays on screen
+ * 4. Provides modular Bluetooth send/receive functions
  * 
  * Features:
  * - BLE communication with Android app (ESP32-S3 compatible)
- * - LLM integration for AI responses
- * - Real-time message transmission
+ * - Real-time clock transmission
+ * - Chat message reception and display
+ * - Modular Bluetooth functions for easy integration
  * 
- * Note: ESP32-S3 does not support Bluetooth Classic, so we use BLE instead.
- * 
- * @author M5Stack LLM Project Team
- * @date 2025-01-12
+ * @author M5Stack Project Team
+ * @date 2025-10-13
  */
 
 #include <Arduino.h>
 #include <M5Unified.h>
-#include <M5ModuleLLM.h>
 #include "BLEManager.h"
 
 // 전역 객체
-M5ModuleLLM module_llm;
 BLEManager btManager("M5Stack-Core3");
-
-// 작업 ID
-String llm_work_id;
 
 // 상태 변수
 bool bluetoothConnected = false;
-bool llmInitialized = false;
+unsigned long lastTimeUpdate = 0;
+const unsigned long TIME_UPDATE_INTERVAL = 1000; // 1초
+
+// 디스플레이 관련
+const int MAX_DISPLAY_LINES = 8;
+String displayMessages[MAX_DISPLAY_LINES];
+int currentLineIndex = 0;
 
 /**
- * @brief LLM 모듈 초기화
+ * @brief 모듈화된 블루투스 메시지 전송 함수
+ * @param message 전송할 메시지
+ * @return 전송 성공 여부
  */
-bool initializeLLM()
-{
-    M5.Display.println("[LLM] Initializing...");
-    Serial.println("[LLM] Initializing LLM Module...");
+bool sendBluetoothMessage(const String& message) {
+    if (!bluetoothConnected) {
+        Serial.println("[BT] Cannot send - not connected");
+        return false;
+    }
     
-    /* Initialize module serial port */
-    // For CoreS3, use Port C (GPIO 18 = RX, GPIO 17 = TX)
-    int rxd = M5.getPin(m5::pin_name_t::port_c_rxd);
-    int txd = M5.getPin(m5::pin_name_t::port_c_txd);
-    Serial2.begin(115200, SERIAL_8N1, rxd, txd);
+    Serial.printf("[BT TX] %s\n", message.c_str());
+    return btManager.sendMessage(message);
+}
 
-    /* Initialize LLM module */
-    module_llm.begin(&Serial2);
+/**
+ * @brief 모듈화된 블루투스 메시지 수신 핸들러 설정
+ * @param handler 수신 메시지 처리 함수
+ */
+void setBluetoothReceiveHandler(void (*handler)(const String&)) {
+    btManager.setMessageCallback(handler);
+}
 
-    /* Check if module is connected */
-    M5.Display.println("[LLM] Checking connection...");
-    Serial.println("[LLM] Checking connection...");
+/**
+ * @brief 전체 디스플레이 업데이트
+ */
+void updateDisplay() {
+    M5.Display.clear();
+    M5.Display.setCursor(0, 0);
+    M5.Display.setTextColor(TFT_WHITE);
+    M5.Display.setTextSize(1);
     
-    int retryCount = 0;
-    while (retryCount < 10) {
-        if (module_llm.checkConnection()) {
-            M5.Display.println("[LLM] Connected!");
-            Serial.println("[LLM] ✓ Connected!");
-            break;
+    // 헤더
+    M5.Display.setTextColor(TFT_CYAN);
+    M5.Display.println("=== M5Stack Core3 Chat ===");
+    M5.Display.printf("BT: %s\n", bluetoothConnected ? "Connected" : "Waiting...");
+    M5.Display.println("");
+    
+    // 메시지들 (최신순)
+    M5.Display.setTextColor(TFT_WHITE);
+    for (int i = 0; i < MAX_DISPLAY_LINES; i++) {
+        int displayIndex = (currentLineIndex - 1 - i + MAX_DISPLAY_LINES) % MAX_DISPLAY_LINES;
+        if (displayMessages[displayIndex].length() > 0) {
+            M5.Display.println(displayMessages[displayIndex]);
         }
-        delay(1000);
-        retryCount++;
-        M5.Display.printf("[LLM] Retry %d/10...\n", retryCount);
     }
-    
-    if (retryCount >= 10) {
-        M5.Display.println("[LLM] Connection failed!");
-        Serial.println("[LLM] ✗ Connection failed!");
-        return false;
-    }
+}
 
-    /* Reset LLM Module */
-    M5.Display.println("[LLM] Resetting...");
-    Serial.println("[LLM] Resetting module...");
-    module_llm.sys.reset();
-    delay(3000);
-
-    /* Setup LLM and save work ID */
-    M5.Display.println("[LLM] Setting up...");
-    Serial.println("[LLM] Setting up work session...");
-    llm_work_id = module_llm.llm.setup();
+/**
+ * @brief 디스플레이에 메시지 추가
+ * @param message 표시할 메시지
+ */
+void addMessageToDisplay(const String& message) {
+    displayMessages[currentLineIndex] = message;
+    currentLineIndex = (currentLineIndex + 1) % MAX_DISPLAY_LINES;
     
-    if (llm_work_id.length() > 0) {
-        M5.Display.println("[LLM] Ready!");
-        M5.Display.printf("Work ID: %s\n", llm_work_id.c_str());
-        Serial.printf("[LLM] ✓ Ready! Work ID: %s\n", llm_work_id.c_str());
-        return true;
-    } else {
-        M5.Display.println("[LLM] Setup failed!");
-        Serial.println("[LLM] ✗ Setup failed!");
-        return false;
+    // 디스플레이 업데이트
+    updateDisplay();
+}
+
+/**
+ * @brief 현재 시간 문자열 생성
+ * @return 현재 시간 문자열 (예: "20:45:30")
+ */
+String getCurrentTimeString() {
+    unsigned long currentMillis = millis();
+    unsigned long seconds = (currentMillis / 1000) % 60;
+    unsigned long minutes = (currentMillis / 60000) % 60;
+    unsigned long hours = (currentMillis / 3600000) % 24;
+    
+    char timeStr[32];
+    sprintf(timeStr, "[TIME] %02lu:%02lu:%02lu", hours, minutes, seconds);
+    return String(timeStr);
+}
+
+/**
+ * @brief 수신된 채팅 메시지 처리
+ * @param message 수신된 메시지
+ */
+void handleReceivedMessage(const String& message) {
+    Serial.printf("[BT RX] %s\n", message.c_str());
+    
+    // 시스템 메시지가 아닌 경우만 디스플레이에 표시
+    if (!message.startsWith("[TIME]") && !message.startsWith("[SYSTEM]")) {
+        addMessageToDisplay("[Chat] " + message);
     }
 }
 
@@ -98,28 +128,28 @@ void setup()
     Serial.begin(115200);
     delay(1000);
     Serial.println("\n\n=================================");
-    Serial.println("M5Stack Core3 + LLM + Bluetooth");
+    Serial.println("M5Stack Core3 - Time & Chat System");
     Serial.println("=================================\n");
     
     // M5Stack Core3 초기화
     M5.begin();
-    M5.Display.setTextSize(2);
-    M5.Display.setTextScroll(true);
+    M5.Display.setTextSize(1);
     M5.Display.fillScreen(TFT_BLACK);
-    M5.Display.setTextColor(TFT_WHITE);
-    M5.Display.println("M5Stack Core3");
-    M5.Display.println("LLM + Bluetooth Assistant\n");
+    
+    // 초기 디스플레이 설정
+    addMessageToDisplay("[SYSTEM] Starting M5Stack Core3...");
+    Serial.println("[SYSTEM] M5Stack Core3 initialized");
     
     // 블루투스 초기화
-    M5.Display.println("[BT] Starting...");
+    addMessageToDisplay("[SYSTEM] Initializing Bluetooth...");
     Serial.println("[BT] Starting Bluetooth...");
     
     if (btManager.begin()) {
-        M5.Display.println("[BT] Started!");
-        M5.Display.println("Device: M5Stack-Core3\n");
+        addMessageToDisplay("[SYSTEM] Bluetooth started!");
+        addMessageToDisplay("Device: M5Stack-Core3");
         Serial.println("[BT] ✓ Bluetooth started!");
     } else {
-        M5.Display.println("[BT] Failed!");
+        addMessageToDisplay("[ERROR] Bluetooth failed!");
         Serial.println("[BT] ✗ Failed to start!");
         while (1) delay(1000);
     }
@@ -128,65 +158,26 @@ void setup()
     btManager.setConnectionCallback([](bool connected) {
         bluetoothConnected = connected;
         if (connected) {
-            M5.Display.setTextColor(TFT_GREEN);
-            M5.Display.println("\n[BT] Android Connected!\n");
-            M5.Display.setTextColor(TFT_WHITE);
+            addMessageToDisplay("[SYSTEM] Android Connected!");
+            Serial.println("[BT] ✓ Android app connected!");
             
             // 안드로이드 앱에 연결 메시지 전송
-            btManager.sendMessage("[SYSTEM] M5Stack Core3 connected!");
+            sendBluetoothMessage("[SYSTEM] M5Stack Core3 connected and ready!");
         } else {
-            M5.Display.setTextColor(TFT_RED);
-            M5.Display.println("\n[BT] Disconnected!\n");
-            M5.Display.setTextColor(TFT_WHITE);
+            addMessageToDisplay("[SYSTEM] Disconnected! Waiting...");
+            Serial.println("[BT] ✗ Android app disconnected!");
         }
     });
     
     // 메시지 수신 콜백 설정
-    btManager.setMessageCallback([](const String& message) {
-        M5.Display.printf("[BT RX] %s\n", message.c_str());
-    });
+    setBluetoothReceiveHandler(handleReceivedMessage);
     
-    // 블루투스 연결 대기
-    M5.Display.setTextColor(TFT_YELLOW);
-    M5.Display.println("Waiting for Android app...");
-    M5.Display.println("Please connect via Bluetooth\n");
-    M5.Display.setTextColor(TFT_WHITE);
+    // 블루투스 연결 대기 메시지
+    addMessageToDisplay("[SYSTEM] Waiting for Android app...");
+    addMessageToDisplay("Please connect via Bluetooth");
     
     Serial.println("[SYSTEM] Waiting for Android app connection...");
     Serial.println("[SYSTEM] Please pair and connect from Android app\n");
-    
-    // 블루투스 연결될 때까지 대기
-    while (!bluetoothConnected) {
-        btManager.update();
-        delay(100);
-    }
-    
-    // 연결 후 LLM 초기화
-    M5.Display.println("\n--- Initializing LLM ---\n");
-    Serial.println("\n[SYSTEM] Android connected! Initializing LLM...\n");
-    
-    llmInitialized = initializeLLM();
-    
-    if (llmInitialized) {
-        M5.Display.setTextColor(TFT_GREEN);
-        M5.Display.println("\n=== System Ready ===\n");
-        M5.Display.setTextColor(TFT_WHITE);
-        
-        Serial.println("\n[SYSTEM] ✓ All systems ready!");
-        Serial.println("[SYSTEM] Starting main loop...\n");
-        
-        // 안드로이드 앱에 준비 완료 메시지 전송
-        btManager.sendMessage("[SYSTEM] LLM initialized. Ready to answer questions!");
-    } else {
-        M5.Display.setTextColor(TFT_RED);
-        M5.Display.println("\n=== LLM Init Failed ===\n");
-        M5.Display.setTextColor(TFT_WHITE);
-        
-        Serial.println("\n[SYSTEM] ✗ LLM initialization failed!");
-        
-        btManager.sendMessage("[ERROR] LLM initialization failed!");
-        while (1) delay(1000);
-    }
 }
 
 void loop()
@@ -205,81 +196,49 @@ void loop()
         return;
     }
     
-    // LLM이 초기화되지 않은 경우
-    if (!llmInitialized) {
-        delay(100);
-        return;
+    // 1초마다 시간 정보를 안드로이드로 전송
+    unsigned long currentTime = millis();
+    if (currentTime - lastTimeUpdate >= TIME_UPDATE_INTERVAL) {
+        String timeMessage = getCurrentTimeString();
+        
+        // 안드로이드로 시간 전송
+        if (sendBluetoothMessage(timeMessage)) {
+            Serial.printf("[TIME SENT] %s\n", timeMessage.c_str());
+        }
+        
+        lastTimeUpdate = currentTime;
     }
     
-    /* Example: Ask simple math questions and send responses via Bluetooth */
-    static int question_number = 0;
-    question_number++;
+    // M5Stack 버튼 처리
+    M5.update();
     
-    std::string question;
-    
-    // Alternate between different types of questions
-    switch (question_number % 3) {
-        case 0:
-            question = "What is " + std::to_string(question_number) + " + " + 
-                      std::to_string(question_number) + " equal to?";
-            break;
-        case 1:
-            question = "Tell me a fun fact about the number " + std::to_string(question_number);
-            break;
-        case 2:
-            question = "What is the square of " + std::to_string(question_number) + "?";
-            break;
-    }
-
-    // Display question on screen
-    M5.Display.setTextColor(TFT_GREEN);
-    M5.Display.printf("Q%d: %s\n", question_number, question.c_str());
-    Serial.printf("\n[Q%d] %s\n", question_number, question.c_str());
-    
-    // Send question to Android app
-    String questionMsg = "[Q" + String(question_number) + "] " + String(question.c_str());
-    btManager.sendMessage(questionMsg);
-    
-    // Display status
-    M5.Display.setTextColor(TFT_YELLOW);
-    M5.Display.println("Processing...");
-
-    /* Send question to LLM and send result to Android via Bluetooth */
-    String fullResponse = "";
-    
-    module_llm.llm.inferenceAndWaitResult(llm_work_id, question.c_str(), [&fullResponse](String& result) {
-        // Accumulate response
-        fullResponse += result;
-    });
-    
-    // Display response on screen (abbreviated)
-    M5.Display.setTextColor(TFT_CYAN);
-    if (fullResponse.length() > 50) {
-        M5.Display.println(fullResponse.substring(0, 47) + "...");
-    } else {
-        M5.Display.println(fullResponse);
+    // A 버튼: 테스트 메시지 전송
+    if (M5.BtnA.wasPressed()) {
+        String testMsg = "[TEST] Button A pressed at " + String(millis()/1000) + "s";
+        sendBluetoothMessage(testMsg);
+        addMessageToDisplay("[Local] Button A pressed");
+        Serial.println("[BUTTON] A button pressed - test message sent");
     }
     
-    Serial.printf("[A%d] %s\n", question_number, fullResponse.c_str());
-    
-    // Send response to Android app (핵심 기능!)
-    String responseMsg = "[A" + String(question_number) + "] " + fullResponse;
-    btManager.sendMessage(responseMsg);
-    
-    M5.Display.setTextColor(TFT_GREEN);
-    M5.Display.println("✓ Sent to Android\n");
-    M5.Display.println("---\n");
-
-    // Wait before next question
-    delay(5000);
-    
-    // Clear screen every 3 questions to avoid clutter
-    if (question_number % 3 == 0) {
-        delay(2000);
-        M5.Display.clear();
-        M5.Display.setCursor(0, 0);
-        M5.Display.setTextColor(TFT_WHITE);
-        M5.Display.println("=== BT LLM Assistant ===");
-        M5.Display.printf("Connected: %s\n\n", bluetoothConnected ? "Yes" : "No");
+    // B 버튼: 디스플레이 클리어
+    if (M5.BtnB.wasPressed()) {
+        for (int i = 0; i < MAX_DISPLAY_LINES; i++) {
+            displayMessages[i] = "";
+        }
+        currentLineIndex = 0;
+        updateDisplay();
+        addMessageToDisplay("[Local] Display cleared");
+        Serial.println("[BUTTON] B button pressed - display cleared");
     }
+    
+    // C 버튼: 시스템 상태 전송
+    if (M5.BtnC.wasPressed()) {
+        String statusMsg = "[STATUS] M5Stack running for " + String(millis()/1000) + " seconds";
+        sendBluetoothMessage(statusMsg);
+        addMessageToDisplay("[Local] Status sent");
+        Serial.println("[BUTTON] C button pressed - status sent");
+    }
+    
+    // 짧은 지연으로 CPU 사용량 조절
+    delay(50);
 }
