@@ -122,46 +122,72 @@ bool BLEManager::isConnected()
  */
 bool BLEManager::sendMessage(const String& message)
 {
+    Serial.printf("[BLE TRACE] sendMessage() called with: '%s'\n", message.c_str());
+    Serial.printf("[BLE TRACE] Message length: %d characters\n", message.length());
+    
     if (!m_initialized) {
-        Serial.println("[BLE] ✗ BLE가 초기화되지 않았습니다.");
+        Serial.println("[BLE ERROR] ✗ BLE가 초기화되지 않았습니다.");
         return false;
     }
     
     if (!isConnected()) {
-        Serial.println("[BLE] ✗ 연결되지 않았습니다.");
+        Serial.println("[BLE ERROR] ✗ 연결되지 않았습니다.");
         return false;
     }
     
     if (!m_pTxCharacteristic) {
-        Serial.println("[BLE] ✗ TX Characteristic이 없습니다.");
+        Serial.println("[BLE ERROR] ✗ TX Characteristic이 없습니다.");
         return false;
     }
     
+    Serial.println("[BLE TRACE] All checks passed, preparing to send");
+    
     // 메시지에 개행 문자 추가 (기존 BluetoothSerial과 동일)
     String msgWithNewline = message + "\n";
+    Serial.printf("[BLE TRACE] Message with newline: '%s' (length: %d)\n", msgWithNewline.c_str(), msgWithNewline.length());
     
-    // BLE는 최대 512바이트까지 전송 가능 (NimBLE 기본값)
+    // BLE MTU 제한으로 인해 최대 20바이트까지만 한 번에 전송 가능
     // 큰 메시지는 여러 번에 나누어 전송
-    const size_t MAX_CHUNK_SIZE = 500;
+    const size_t MAX_CHUNK_SIZE = 20;
     size_t totalLen = msgWithNewline.length();
     size_t offset = 0;
+    int chunkNumber = 1;
+    
+    Serial.printf("[BLE TRACE] Total length: %d bytes, MAX_CHUNK_SIZE: %d\n", totalLen, MAX_CHUNK_SIZE);
     
     while (offset < totalLen) {
         size_t chunkSize = min(MAX_CHUNK_SIZE, totalLen - offset);
         String chunk = msgWithNewline.substring(offset, offset + chunkSize);
         
-        m_pTxCharacteristic->setValue(chunk.c_str());
+        Serial.printf("[BLE TRACE] Chunk %d: offset=%d, size=%d\n", chunkNumber, offset, chunkSize);
+        Serial.printf("[BLE TRACE] Chunk %d content: '%s'\n", chunkNumber, chunk.c_str());
+        
+        // 바이트 단위로 출력
+        Serial.printf("[BLE TRACE] Chunk %d bytes (hex): ", chunkNumber);
+        for (size_t i = 0; i < chunk.length(); i++) {
+            Serial.printf("%02X ", (uint8_t)chunk[i]);
+        }
+        Serial.println();
+        
+        Serial.printf("[BLE TRACE] Setting value for TX characteristic with explicit length\n");
+        m_pTxCharacteristic->setValue((uint8_t*)chunk.c_str(), chunk.length());
+        
+        Serial.printf("[BLE TRACE] Calling notify()\n");
         m_pTxCharacteristic->notify();
         
+        Serial.printf("[BLE SUCCESS] Chunk %d sent\n", chunkNumber);
+        
         offset += chunkSize;
+        chunkNumber++;
         
         // 여러 패킷 전송 시 간격
         if (offset < totalLen) {
+            Serial.printf("[BLE TRACE] Waiting 20ms before next chunk\n");
             delay(20);
         }
     }
     
-    Serial.printf("[BLE] ✓ 전송: %s\n", message.c_str());
+    Serial.printf("[BLE SUCCESS] ✓ 전송 완료: '%s' (%d bytes total)\n", message.c_str(), totalLen);
     
     return true;
 }

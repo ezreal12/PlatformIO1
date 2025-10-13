@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothDevice
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +23,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
+    
+    companion object {
+        private const val TAG = "MainActivity"
+    }
     
     private lateinit var bleManager: BLEManager
     
@@ -46,60 +51,104 @@ class MainActivity : ComponentActivity() {
     }
     
     override fun onCreate(savedInstanceState: Bundle?) {
+        Log.d(TAG, "[TRACE] onCreate() called")
         super.onCreate(savedInstanceState)
         
+        Log.d(TAG, "[TRACE] Initializing BLE manager")
         // BLE 매니저 초기화
         bleManager = BLEManager(this).apply {
+            Log.d(TAG, "[TRACE] Setting up BLE manager callbacks")
+            
             onDeviceFound = { device ->
+                Log.d(TAG, "[TRACE] onDeviceFound callback triggered for device: ${device.address}")
+                Log.d(TAG, "[TRACE] Device name: ${device.name}")
                 runOnUiThread {
+                    Log.d(TAG, "[TRACE] Updating connectedDevice state")
                     connectedDevice.value = device
+                    Log.d(TAG, "[TRACE] Initiating connection to device")
                     bleManager.connect(device)
                 }
             }
             
             onConnectionStateChanged = { connected ->
+                Log.d(TAG, "[TRACE] onConnectionStateChanged callback triggered: connected=$connected")
                 runOnUiThread {
+                    Log.d(TAG, "[TRACE] Updating UI state - isConnected=$connected")
                     isConnected.value = connected
                     isScanning.value = false
                     
                     if (connected) {
-                        messages.add(ChatMessage(
+                        Log.d(TAG, "[SUCCESS] Device connected - adding success message")
+                        val successMessage = ChatMessage(
                             text = "✅ M5Stack에 연결되었습니다!",
                             isFromDevice = true,
                             isSystem = true
-                        ))
+                        )
+                        messages.add(successMessage)
+                        Log.d(TAG, "[TRACE] Success message added. Total messages: ${messages.size}")
                     } else {
-                        messages.add(ChatMessage(
+                        Log.d(TAG, "[INFO] Device disconnected - adding disconnection message")
+                        val disconnectMessage = ChatMessage(
                             text = "❌ 연결이 끊어졌습니다",
                             isFromDevice = true,
                             isSystem = true
-                        ))
+                        )
+                        messages.add(disconnectMessage)
+                        Log.d(TAG, "[TRACE] Disconnect message added. Total messages: ${messages.size}")
                     }
                 }
             }
             
             onMessageReceived = { message ->
+                Log.d(TAG, "[TRACE] onMessageReceived callback triggered")
+                Log.d(TAG, "[DATA] Received message: '$message'")
+                Log.d(TAG, "[TRACE] Message length: ${message.length} characters")
+                
+                // 메시지 내용 분석
+                if (message.isBlank()) {
+                    Log.w(TAG, "[WARNING] Received blank message")
+                } else if (message.any { it.isISOControl() && it != '\n' && it != '\r' && it != '\t' }) {
+                    Log.w(TAG, "[WARNING] Message contains unexpected control characters")
+                    message.forEachIndexed { index, char ->
+                        if (char.isISOControl() && char != '\n' && char != '\r' && char != '\t') {
+                            Log.d(TAG, "[TRACE] Control char at pos $index: code=${char.code}, char='${char.toString().replace("\n", "\\n").replace("\r", "\\r")}'")
+                        }
+                    }
+                }
+                
                 runOnUiThread {
-                    messages.add(ChatMessage(
+                    Log.d(TAG, "[TRACE] Adding message to UI")
+                    val chatMessage = ChatMessage(
                         text = message,
                         isFromDevice = true,
                         isSystem = false
-                    ))
+                    )
+                    messages.add(chatMessage)
+                    Log.d(TAG, "[SUCCESS] Message added to UI. Total messages: ${messages.size}")
                 }
             }
             
             onError = { error ->
+                Log.e(TAG, "[ERROR] BLE error callback triggered: $error")
                 runOnUiThread {
+                    Log.d(TAG, "[TRACE] Updating error message state")
                     errorMessage.value = error
-                    messages.add(ChatMessage(
+                    
+                    Log.d(TAG, "[TRACE] Adding error message to UI")
+                    val errorChatMessage = ChatMessage(
                         text = "⚠️ 오류: $error",
                         isFromDevice = true,
                         isSystem = true
-                    ))
+                    )
+                    messages.add(errorChatMessage)
+                    Log.d(TAG, "[TRACE] Error message added. Total messages: ${messages.size}")
                 }
             }
         }
         
+        Log.d(TAG, "[SUCCESS] BLE manager initialized with all callbacks")
+        
+        Log.d(TAG, "[TRACE] Setting up Compose UI")
         setContent {
             M5StackBLETheme {
                 Surface(
@@ -110,6 +159,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        
+        Log.d(TAG, "[SUCCESS] onCreate() completed")
     }
     
     @Composable
@@ -291,27 +342,47 @@ class MainActivity : ComponentActivity() {
     }
     
     private fun sendMessage() {
+        Log.d(TAG, "[TRACE] sendMessage() called")
         val message = inputText.value.trim()
-        if (message.isBlank()) return
+        Log.d(TAG, "[TRACE] Message to send: '$message'")
+        Log.d(TAG, "[TRACE] Message length: ${message.length} characters")
         
-        messages.add(ChatMessage(
+        if (message.isBlank()) {
+            Log.w(TAG, "[WARNING] Attempted to send blank message - ignoring")
+            return
+        }
+        
+        Log.d(TAG, "[TRACE] Adding user message to UI")
+        val userMessage = ChatMessage(
             text = message,
             isFromDevice = false,
             isSystem = false
-        ))
+        )
+        messages.add(userMessage)
+        Log.d(TAG, "[SUCCESS] User message added. Total messages: ${messages.size}")
         
+        Log.d(TAG, "[TRACE] Sending message via BLE manager")
         bleManager.sendMessage(message)
+        
+        Log.d(TAG, "[TRACE] Clearing input text")
         inputText.value = ""
+        
+        Log.d(TAG, "[SUCCESS] sendMessage() completed")
     }
     
     private fun requestPermissionsAndScan() {
+        Log.d(TAG, "[TRACE] requestPermissionsAndScan() called")
+        Log.d(TAG, "[TRACE] Android version: ${Build.VERSION.SDK_INT}")
+        
         val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Log.d(TAG, "[TRACE] Using Android S+ permissions")
             arrayOf(
                 Manifest.permission.BLUETOOTH_SCAN,
                 Manifest.permission.BLUETOOTH_CONNECT,
                 Manifest.permission.ACCESS_FINE_LOCATION
             )
         } else {
+            Log.d(TAG, "[TRACE] Using legacy permissions")
             arrayOf(
                 Manifest.permission.BLUETOOTH,
                 Manifest.permission.BLUETOOTH_ADMIN,
@@ -319,36 +390,62 @@ class MainActivity : ComponentActivity() {
             )
         }
         
+        Log.d(TAG, "[TRACE] Checking ${permissions.size} permissions")
+        permissions.forEachIndexed { index, permission ->
+            val isGranted = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+            Log.d(TAG, "[TRACE] Permission $index: $permission = $isGranted")
+        }
+        
         val allPermissionsGranted = permissions.all {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
         }
         
+        Log.d(TAG, "[TRACE] All permissions granted: $allPermissionsGranted")
+        
         if (allPermissionsGranted) {
+            Log.d(TAG, "[SUCCESS] All permissions granted - starting BLE scan")
             startBleScan()
         } else {
+            Log.d(TAG, "[TRACE] Some permissions missing - requesting permissions")
             permissionLauncher.launch(permissions)
         }
     }
     
     private fun startBleScan() {
+        Log.d(TAG, "[TRACE] startBleScan() called")
+        
+        Log.d(TAG, "[TRACE] Checking if Bluetooth is enabled")
         if (!bleManager.isBluetoothEnabled()) {
+            Log.e(TAG, "[ERROR] Bluetooth is not enabled")
             errorMessage.value = "Bluetooth를 켜주세요"
             return
         }
         
+        Log.d(TAG, "[SUCCESS] Bluetooth is enabled")
+        Log.d(TAG, "[TRACE] Setting scanning state to true")
         isScanning.value = true
-        messages.add(ChatMessage(
+        
+        Log.d(TAG, "[TRACE] Adding scan start message to UI")
+        val scanMessage = ChatMessage(
             text = "🔍 M5Stack 장치를 검색 중...",
             isFromDevice = true,
             isSystem = true
-        ))
+        )
+        messages.add(scanMessage)
+        Log.d(TAG, "[SUCCESS] Scan message added. Total messages: ${messages.size}")
         
+        Log.d(TAG, "[TRACE] Starting BLE scan via BLE manager")
         bleManager.startScan()
+        Log.d(TAG, "[SUCCESS] BLE scan initiated")
     }
     
     override fun onDestroy() {
+        Log.d(TAG, "[TRACE] onDestroy() called")
         super.onDestroy()
+        
+        Log.d(TAG, "[TRACE] Disconnecting BLE manager")
         bleManager.disconnect()
+        Log.d(TAG, "[SUCCESS] onDestroy() completed")
     }
 }
 

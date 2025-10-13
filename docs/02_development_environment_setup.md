@@ -2,7 +2,7 @@
 
 ## 개요
 
-본 문서는 M5Stack Core3 + LLM Module 프로젝트의 개발 환경을 구축하는 방법을 자세히 설명합니다. PlatformIO를 중심으로 한 통합 개발 환경 설정부터 하드웨어 연결, 디버깅 도구 설정까지 모든 과정을 포함합니다.
+본 문서는 M5Stack Core3 + LLM Module + Android BLE App 프로젝트의 통합 개발 환경을 구축하는 방법을 자세히 설명합니다. PlatformIO를 중심으로 한 ESP32-S3 개발 환경과 Android Studio를 이용한 BLE 앱 개발 환경을 모두 포함합니다.
 
 ## 시스템 요구사항
 
@@ -18,9 +18,23 @@
 - **인터넷 연결**: 초기 설치 및 라이브러리 다운로드
 
 ### 필수 소프트웨어
+
+#### ESP32 개발용
 - **Python**: 3.6+ (PlatformIO 요구사항)
 - **Git**: 최신 버전 권장
 - **시리얼 터미널**: 내장 또는 외부 터미널 프로그램
+
+#### Android 개발용 (선택사항)
+- **Java Development Kit (JDK)**: 8 이상
+- **Android Studio**: 최신 버전 (BLE 앱 개발시 필요)
+- **Android SDK**: API Level 21+ (Android 5.0+)
+
+### 개발 도구 선택 가이드
+| 개발 목적 | 권장 도구 | 비고 |
+|----------|-----------|------|
+| ESP32 펌웨어만 | VS Code + PlatformIO | 가장 일반적 |
+| 전체 시스템 | VS Code + Android Studio | BLE 앱 포함 |
+| 클라우드 개발 | GitHub Codespaces | 환경 설정 불필요 |
 
 ## 1. PlatformIO 설치
 
@@ -152,6 +166,7 @@ lib_deps =
     m5stack/M5Unified@^0.1.6            ; M5Stack 통합 라이브러리
     m5stack/M5Module-LLM                ; LLM Module 드라이버
     bblanchon/ArduinoJson@^7.0.0        ; JSON 처리 라이브러리
+    h2zero/NimBLE-Arduino@^1.4.2        ; BLE 통신 라이브러리
 
 ; 고급 설정
 upload_protocol = esptool               ; 업로드 프로토콜
@@ -594,10 +609,162 @@ make test     # 업로드 + 모니터링
 make all      # 전체 프로세스
 ```
 
+## 10. Android BLE 앱 개발 환경 (선택사항)
+
+### 10.1 Android Studio 설치
+
+#### 시스템 요구사항
+- **OS**: Windows 10/11, macOS 10.14+, Ubuntu 18.04+
+- **RAM**: 8GB 이상 권장
+- **저장공간**: 4GB 이상 여유 공간
+- **JDK**: OpenJDK 11 이상
+
+#### 설치 과정
+```bash
+# Ubuntu에서 Android Studio 설치
+sudo snap install android-studio --classic
+
+# 또는 다운로드 링크에서 직접 설치
+# https://developer.android.com/studio
+```
+
+### 10.2 Android 프로젝트 설정
+
+#### 기존 프로젝트 임포트
+```bash
+# 기존 Android BLE 앱 프로젝트로 이동
+cd /home/siusiu/PlatformIO1/android-app
+
+# Android Studio에서 이 폴더를 열기
+# File → Open → android-app 폴더 선택
+```
+
+#### 주요 설정 파일
+- **build.gradle.kts**: 프로젝트 빌드 설정
+- **local.properties**: SDK 경로 설정
+- **AndroidManifest.xml**: 권한 및 앱 설정
+
+#### 필수 권한 (이미 설정됨)
+```xml
+<uses-permission android:name="android.permission.BLUETOOTH" />
+<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+<uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+<uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+```
+
+### 10.3 Android 빌드 및 배포
+
+#### 명령줄 빌드
+```bash
+cd android-app
+./gradlew assembleDebug    # 디버그 빌드
+./gradlew assembleRelease  # 릴리즈 빌드
+```
+
+#### APK 생성 위치
+```bash
+# 빌드 결과 확인
+ls -la app/build/outputs/apk/debug/app-debug.apk
+ls -la app/build/outputs/apk/release/app-release.apk
+```
+
+#### 디바이스 설치
+```bash
+# ADB로 직접 설치
+adb install app/build/outputs/apk/debug/app-debug.apk
+
+# 연결된 디바이스 확인
+adb devices
+```
+
+### 10.4 통합 개발 워크플로우
+
+#### 전체 시스템 테스트 절차
+1. **ESP32 펌웨어 업로드**
+   ```bash
+   cd /home/siusiu/PlatformIO1
+   ~/.platformio/penv/bin/pio run --target upload
+   ```
+
+2. **Android 앱 빌드 및 설치**
+   ```bash
+   cd android-app
+   ./gradlew assembleDebug
+   adb install app/build/outputs/apk/debug/app-debug.apk
+   ```
+
+3. **BLE 연결 테스트**
+   ```bash
+   # 시리얼 모니터로 M5Stack 로그 확인
+   ~/.platformio/penv/bin/pio device monitor --baud 115200
+   
+   # Android 로그 모니터링
+   adb logcat | grep -i ble
+   ```
+
+#### 개발 스크립트 통합
+**test-system.sh** (전체 시스템 테스트):
+```bash
+#!/bin/bash
+set -e
+
+echo "=== M5Stack Core3 + Android BLE 통합 테스트 ==="
+
+# 1. ESP32 빌드 및 업로드
+echo "[1/4] ESP32 펌웨어 빌드 중..."
+~/.platformio/penv/bin/pio run --environment m5stack-cores3
+
+echo "[2/4] ESP32 펌웨어 업로드 중..."
+~/.platformio/penv/bin/pio run --target upload --environment m5stack-cores3
+
+# 2. Android 앱 빌드
+echo "[3/4] Android 앱 빌드 중..."
+cd android-app
+./gradlew assembleDebug
+
+# 3. Android 앱 설치
+echo "[4/4] Android 앱 설치 중..."
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+
+echo "✅ 통합 테스트 완료!"
+echo "📱 스마트폰에서 'M5Stack BLE' 앱을 실행하여 연결 테스트를 진행하세요."
+```
+
+## 11. BLE 통신 디버깅 도구
+
+### 11.1 ESP32 BLE 모니터링
+```cpp
+// BLE 연결 상태 확인 코드
+void printBLEStatus() {
+    Serial.println("=== BLE 상태 정보 ===");
+    Serial.printf("Device Name: %s\n", "M5Stack-Core3");
+    Serial.printf("Service UUID: %s\n", "6E400001-B5A3-F393-E0A9-E50E24DCCA9E");
+    Serial.printf("Connected Clients: %d\n", pServer->getConnectedCount());
+    Serial.printf("Free Heap: %d bytes\n", ESP.getFreeHeap());
+}
+```
+
+### 11.2 Android BLE 디버깅
+```bash
+# Android BLE 관련 로그 필터링
+adb logcat | grep -E "(BLE|GATT|Bluetooth)"
+
+# 특정 패키지 로그만 보기
+adb logcat | grep com.example.m5stackble
+```
+
+### 11.3 BLE 분석 도구
+- **nRF Connect**: 범용 BLE 스캐너/테스터
+- **BLE Scanner**: 간단한 BLE 장치 스캐닝
+- **Wireshark**: 고급 BLE 프로토콜 분석
+
 ---
 
-**문서 버전**: 1.0  
-**최종 수정**: 2025-10-12  
-**작성자**: 개발팀
+**문서 버전**: 2.0  
+**최종 수정**: 2025-01-13  
+**작성자**: 개발팀  
+**주요 변경사항**: BLE 통신 및 Android 개발 환경 추가
 
 **다음 단계**: [모듈/기능 명세서](./03_module_function_specification.md) 참조

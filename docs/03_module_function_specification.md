@@ -2,7 +2,7 @@
 
 ## 개요
 
-본 문서는 M5Stack Core3 + LLM Module 시스템을 구성하는 각 모듈과 기능들의 상세한 명세를 제공합니다. 하드웨어 모듈부터 소프트웨어 API까지 시스템의 모든 구성 요소를 포괄적으로 다룹니다.
+본 문서는 M5Stack Core3 + LLM Module + Android BLE App 시스템을 구성하는 각 모듈과 기능들의 상세한 명세를 제공합니다. 하드웨어 모듈부터 소프트웨어 API, 그리고 BLE 통신 프로토콜까지 시스템의 모든 구성 요소를 포괄적으로 다룹니다.
 
 ## 1. 하드웨어 모듈 명세
 
@@ -17,7 +17,7 @@
 | **PSRAM** | 8MB |
 | **Flash 메모리** | 16MB |
 | **Wi-Fi** | IEEE 802.11 b/g/n |
-| **Bluetooth** | Bluetooth 5.0, BLE |
+| **Bluetooth** | Bluetooth 5.0 (BLE Only, Classic 미지원) |
 
 #### 1.1.2 디스플레이 모듈
 ```cpp
@@ -221,7 +221,116 @@ void loop() {
 }
 ```
 
-### 2.2 M5Module-LLM 라이브러리 모듈
+### 2.2 BLE 통신 모듈 (NimBLE-Arduino)
+
+#### 2.2.1 BLE 서버 구성
+```cpp
+#include <NimBLEDevice.h>
+#include <NimBLEServer.h>
+#include <NimBLEUtils.h>
+
+class BLEManager {
+private:
+    // Nordic UART Service UUID
+    static const char* SERVICE_UUID;        // "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
+    static const char* CHAR_UUID_RX;        // "6E400002-B5A3-F393-E0A9-E50E24DCCA9E" 
+    static const char* CHAR_UUID_TX;        // "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
+    
+    NimBLEServer* pServer;
+    NimBLEService* pService;
+    NimBLECharacteristic* pTxCharacteristic;
+    NimBLECharacteristic* pRxCharacteristic;
+    
+public:
+    bool begin(const String& deviceName = "M5Stack-Core3");
+    bool isConnected();
+    bool sendMessage(const String& message);
+    void setConnectionCallback(std::function<void(bool)> callback);
+    void setMessageCallback(std::function<void(const String&)> callback);
+    void update();
+};
+```
+
+#### 2.2.2 BLE 서비스 명세
+| 구분 | UUID | 속성 | 설명 |
+|------|------|------|------|
+| **Service** | `6E400001-B5A3-F393-E0A9-E50E24DCCA9E` | - | Nordic UART Service |
+| **RX Char** | `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` | WRITE | Android → ESP32 데이터 수신 |
+| **TX Char** | `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` | NOTIFY | ESP32 → Android 데이터 송신 |
+
+#### 2.2.3 BLE 초기화 및 사용법
+```cpp
+BLEManager btManager("M5Stack-Core3");
+
+void setup() {
+    M5.begin();
+    Serial.begin(115200);
+    
+    // BLE 초기화
+    if (!btManager.begin()) {
+        Serial.println("BLE 초기화 실패!");
+        return;
+    }
+    
+    // 연결 상태 콜백 설정
+    btManager.setConnectionCallback([](bool connected) {
+        if (connected) {
+            Serial.println("Android 앱이 연결되었습니다!");
+            M5.Display.println("[BT] Connected!");
+        } else {
+            Serial.println("Android 앱 연결이 끊어졌습니다.");
+            M5.Display.println("[BT] Disconnected");
+        }
+    });
+    
+    // 메시지 수신 콜백 설정
+    btManager.setMessageCallback([](const String& message) {
+        Serial.println("수신된 메시지: " + message);
+        M5.Display.println("[RX] " + message);
+    });
+}
+
+void loop() {
+    btManager.update();
+    
+    // 주기적으로 데이터 전송 예제
+    static unsigned long lastSend = 0;
+    if (millis() - lastSend > 5000) {
+        String status = "Heap: " + String(ESP.getFreeHeap()) + " bytes";
+        btManager.sendMessage(status);
+        lastSend = millis();
+    }
+    
+    delay(100);
+}
+```
+
+#### 2.2.4 메시지 분할 전송
+BLE MTU 제한(최대 512바이트)을 위한 대용량 메시지 처리:
+```cpp
+bool BLEManager::sendLargeMessage(const String& message) {
+    const size_t MTU_SIZE = 500;  // 안전 마진 확보
+    size_t totalLength = message.length();
+    size_t sentBytes = 0;
+    
+    while (sentBytes < totalLength) {
+        size_t chunkSize = min(MTU_SIZE, totalLength - sentBytes);
+        String chunk = message.substring(sentBytes, sentBytes + chunkSize);
+        
+        if (!pTxCharacteristic->setValue(chunk.c_str())) {
+            return false;
+        }
+        pTxCharacteristic->notify();
+        
+        sentBytes += chunkSize;
+        delay(10);  // 수신측 처리 시간 확보
+    }
+    
+    return true;
+}
+```
+
+### 2.3 M5Module-LLM 라이브러리 모듈
 
 #### 2.2.1 메인 클래스 구조
 ```cpp
@@ -530,7 +639,216 @@ void loop() {
 }
 ```
 
-## 3. 통신 프로토콜 명세
+## 3. Android BLE 앱 모듈
+
+### 3.1 Android 앱 아키텍처
+
+#### 3.1.1 주요 컴포넌트
+```kotlin
+// MainActivity.kt - 메인 액티비티
+class MainActivity : AppCompatActivity() {
+    private lateinit var bleManager: BLEManager
+    private lateinit var uiController: UIController
+    
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        
+        bleManager = BLEManager(this)
+        uiController = UIController(this)
+        
+        setupBLECallbacks()
+        setupUICallbacks()
+    }
+}
+```
+
+#### 3.1.2 BLE 매니저 클래스
+```kotlin
+class BLEManager(private val context: Context) {
+    private var bluetoothAdapter: BluetoothAdapter? = null
+    private var bluetoothGatt: BluetoothGatt? = null
+    private var isConnected = false
+    
+    companion object {
+        const val SERVICE_UUID = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
+        const val CHAR_UUID_TX = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"  // ESP32→Android
+        const val CHAR_UUID_RX = "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"  // Android→ESP32
+    }
+    
+    fun startScan(): Boolean
+    fun connectToDevice(device: BluetoothDevice): Boolean
+    fun sendMessage(message: String): Boolean
+    fun disconnect()
+    
+    // 콜백 인터페이스
+    interface BLECallback {
+        fun onDeviceFound(device: BluetoothDevice, rssi: Int)
+        fun onConnected()
+        fun onDisconnected()
+        fun onMessageReceived(message: String)
+        fun onError(error: String)
+    }
+}
+```
+
+### 3.2 Android 앱 기능 명세
+
+#### 3.2.1 BLE 디바이스 스캔
+```kotlin
+fun startScan() {
+    val scanFilter = ScanFilter.Builder()
+        .setServiceUuid(ParcelUuid.fromString(SERVICE_UUID))
+        .build()
+    
+    val scanSettings = ScanSettings.Builder()
+        .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+        .build()
+    
+    bluetoothAdapter?.bluetoothLeScanner?.startScan(
+        listOf(scanFilter), 
+        scanSettings, 
+        scanCallback
+    )
+}
+
+private val scanCallback = object : ScanCallback() {
+    override fun onScanResult(callbackType: Int, result: ScanResult) {
+        super.onScanResult(callbackType, result)
+        callback?.onDeviceFound(result.device, result.rssi)
+    }
+}
+```
+
+#### 3.2.2 GATT 연결 및 서비스 발견
+```kotlin
+private val gattCallback = object : BluetoothGattCallback() {
+    override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+        when (newState) {
+            BluetoothProfile.STATE_CONNECTED -> {
+                isConnected = true
+                gatt.discoverServices()
+            }
+            BluetoothProfile.STATE_DISCONNECTED -> {
+                isConnected = false
+                callback?.onDisconnected()
+            }
+        }
+    }
+    
+    override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+        if (status == BluetoothGatt.GATT_SUCCESS) {
+            setupCharacteristics(gatt)
+            callback?.onConnected()
+        }
+    }
+    
+    override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+        val receivedData = String(characteristic.value, Charsets.UTF_8)
+        callback?.onMessageReceived(receivedData)
+    }
+}
+```
+
+#### 3.2.3 메시지 송수신
+```kotlin
+fun sendMessage(message: String): Boolean {
+    val service = bluetoothGatt?.getService(UUID.fromString(SERVICE_UUID))
+    val characteristic = service?.getCharacteristic(UUID.fromString(CHAR_UUID_RX))
+    
+    return characteristic?.let {
+        it.value = message.toByteArray(Charsets.UTF_8)
+        bluetoothGatt?.writeCharacteristic(it) ?: false
+    } ?: false
+}
+
+private fun setupCharacteristics(gatt: BluetoothGatt) {
+    val service = gatt.getService(UUID.fromString(SERVICE_UUID))
+    val txCharacteristic = service?.getCharacteristic(UUID.fromString(CHAR_UUID_TX))
+    
+    // TX Characteristic에 대한 알림 활성화
+    txCharacteristic?.let {
+        gatt.setCharacteristicNotification(it, true)
+        val descriptor = it.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
+        descriptor?.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        gatt.writeDescriptor(descriptor)
+    }
+}
+```
+
+### 3.3 Android 앱 UI 구성
+
+#### 3.3.1 메인 레이아웃
+```xml
+<!-- activity_main.xml -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+    
+    <!-- BLE 연결 상태 -->
+    <TextView android:id="@+id/statusText"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="BLE 연결 대기 중..."
+        android:padding="16dp" />
+    
+    <!-- 스캔 버튼 -->
+    <Button android:id="@+id/scanButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="M5Stack 검색" />
+    
+    <!-- 메시지 입력 -->
+    <EditText android:id="@+id/messageInput"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="메시지를 입력하세요..." />
+    
+    <!-- 전송 버튼 -->
+    <Button android:id="@+id/sendButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="전송" />
+    
+    <!-- 메시지 로그 -->
+    <ScrollView android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+        
+        <TextView android:id="@+id/messageLog"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:padding="16dp" />
+    </ScrollView>
+    
+</LinearLayout>
+```
+
+#### 3.3.2 권한 요청
+```kotlin
+// AndroidManifest.xml에 필요한 권한들
+<uses-permission android:name="android.permission.BLUETOOTH" />
+<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+<uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+<uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+// 런타임 권한 요청
+private fun checkPermissions() {
+    val permissions = arrayOf(
+        Manifest.permission.BLUETOOTH_SCAN,
+        Manifest.permission.BLUETOOTH_CONNECT,
+        Manifest.permission.ACCESS_FINE_LOCATION
+    )
+    
+    ActivityCompat.requestPermissions(this, permissions, PERMISSION_REQUEST_CODE)
+}
+```
+
+## 4. 통신 프로토콜 명세
 
 ### 3.1 UART 통신 규격
 
@@ -704,10 +1022,41 @@ public:
 };
 ```
 
+### 5.3 BLE 통신 확장
+
+**추가 BLE 서비스:**
+```cpp
+// 사용자 정의 BLE 서비스 추가
+class CustomBLEService {
+private:
+    static const char* SENSOR_SERVICE_UUID;  // "12345678-1234-1234-1234-123456789abc"
+    
+public:
+    void addSensorData(float temperature, float humidity) {
+        // 센서 데이터를 BLE Characteristic으로 전송
+    }
+    
+    void addStatusInfo(String status) {
+        // 시스템 상태를 BLE로 전송  
+    }
+};
+```
+
+**Android 앱 확장:**
+```kotlin
+// 추가 기능 구현
+class ExtendedBLEManager : BLEManager {
+    fun subscribeToSensorData()  // 센서 데이터 구독
+    fun requestSystemStatus()    // 시스템 상태 요청
+    fun sendVoiceCommand(audio: ByteArray)  // 음성 명령 전송
+}
+```
+
 ---
 
-**문서 버전**: 1.0  
-**최종 수정**: 2025-10-12  
+**문서 버전**: 2.0  
+**최종 수정**: 2025-01-13  
 **작성자**: 개발팀  
+**주요 변경사항**: BLE 통신 및 Android 앱 모듈 명세 추가
 
 **다음 단계**: [비즈니스 로직/도메인 지식](./04_business_logic_domain_knowledge.md) 참조

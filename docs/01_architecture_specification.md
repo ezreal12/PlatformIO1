@@ -2,31 +2,39 @@
 
 ## 프로젝트 개요
 
-본 프로젝트는 M5Stack Core3와 LLM Module을 결합한 오프라인 AI 어시스턴트 시스템입니다. ESP32-S3 기반의 메인 컨트롤러와 AX630C NPU를 탑재한 LLM Module을 UART 통신으로 연결하여 지능형 음성 인터랙션을 제공합니다.
+본 프로젝트는 M5Stack Core3와 LLM Module을 결합한 오프라인 AI 어시스턴트 시스템입니다. ESP32-S3 기반의 메인 컨트롤러와 AX630C NPU를 탑재한 LLM Module을 UART 통신으로 연결하여 지능형 인터랙션을 제공합니다. **현재 BLE (Bluetooth Low Energy)를 통한 Android 앱 연동 기능이 구현되어 있습니다.**
 
 ## 시스템 아키텍처
 
 ### 전체 시스템 구조
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                    M5Stack Core3 + LLM Module               │
-├─────────────────────────────────────────────────────────────┤
-│  ┌─────────────────┐  UART   ┌─────────────────────────────┐ │
-│  │   M5Stack       │◄────────┤        LLM Module          │ │
-│  │   Core3         │         │      (AX630C NPU)          │ │
-│  │  (ESP32-S3)     │ Serial2 │                             │ │
-│  └─────────────────┘         └─────────────────────────────┘ │
-│         │                                   │                 │
-│         ▼                                   ▼                 │
-│  ┌─────────────────┐                ┌─────────────────────────┐ │
-│  │ User Interface  │                │   AI Processing         │ │
-│  │ - 터치스크린      │                │ - KWS (Wake Word)       │ │
-│  │ - 버튼           │                │ - ASR (Speech Recognition) │ │
-│  │ - LED            │                │ - LLM (Language Model)  │ │
-│  │ - 스피커/마이크    │                │ - TTS (Text-to-Speech) │ │
-│  └─────────────────┘                └─────────────────────────┘ │
-└─────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│              M5Stack Core3 + LLM Module + Android App           │
+├─────────────────────────────────────────────────────────────────┤
+│  ┌─────────────────┐  UART   ┌─────────────────────────────┐     │
+│  │   M5Stack       │◄────────┤        LLM Module          │     │
+│  │   Core3         │         │      (AX630C NPU)          │     │
+│  │  (ESP32-S3)     │ Serial2 │                             │     │
+│  └─────────────────┘         └─────────────────────────────┘     │
+│         │                                   │                   │
+│         │ BLE (NUS)                         │                   │
+│         ▼                                   ▼                   │
+│  ┌─────────────────┐                ┌─────────────────────────┐   │
+│  │ Android App     │                │   AI Processing         │   │
+│  │ - BLE Scanner   │                │ - KWS (Wake Word)       │   │
+│  │ - Message UI    │                │ - ASR (Speech Recognition)│   │
+│  │ - Real-time Chat│                │ - LLM (Language Model)  │   │
+│  └─────────────────┘                │ - TTS (Text-to-Speech) │   │
+│         │                          └─────────────────────────┘   │
+│         ▼                                   │                   │
+│  ┌─────────────────┐                ┌─────────────────────────┐   │
+│  │ Local Interface │                │   Display & Audio       │   │
+│  │ - 터치스크린      │                │ - 2.0" IPS Display      │   │
+│  │ - 버튼 (A,B,C)   │                │ - Dual Microphones     │   │
+│  │ - Status LEDs   │                │ - Speaker & Amplifier  │   │
+│  └─────────────────┘                └─────────────────────────┘   │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
 ## 하드웨어 구성 요소
@@ -38,7 +46,7 @@
 - **메모리**: 
   - SRAM: 320KB + 8MB PSRAM
   - Flash: 16MB
-- **연결성**: Wi-Fi, Bluetooth 5.0
+- **연결성**: Wi-Fi, Bluetooth 5.0 (BLE Only - ESP32-S3 제약)
 
 #### 1.2 주요 컴포넌트
 | 컴포넌트 | 모델 | 기능 | 인터페이스 |
@@ -128,7 +136,7 @@ GPIO 35-48 : LCD, 터치, 오디오
 
 ### 2. 통신 프로토콜
 
-#### 2.1 UART 통신 사양
+#### 2.1 UART 통신 사양 (Core3 ↔ LLM Module)
 - **인터페이스**: Serial2 (ESP32-S3 UART2)
 - **통신 속도**: 115200 baud
 - **데이터 형식**: 8N1 (8bit, No parity, 1 stop bit)
@@ -136,7 +144,15 @@ GPIO 35-48 : LCD, 터치, 오디오
   - Core3 TX (GPIO17) ↔ LLM RX
   - Core3 RX (GPIO18) ↔ LLM TX
 
-#### 2.2 명령 프로토콜
+#### 2.2 BLE 통신 사양 (Core3 ↔ Android App)
+- **프로토콜**: Nordic UART Service (NUS)
+- **Service UUID**: `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`
+- **RX Characteristic**: `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` (Android → Core3)
+- **TX Characteristic**: `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` (Core3 → Android)
+- **MTU**: 최대 512바이트 (큰 메시지는 자동 분할 전송)
+- **라이브러리**: NimBLE-Arduino v1.4.2
+
+#### 2.3 LLM 명령 프로토콜
 LLM Module은 JSON 기반 명령어 시스템을 사용합니다:
 
 ```json
@@ -194,6 +210,7 @@ lib_deps =
     m5stack/M5Unified@^0.1.6      ; M5Stack 통합 라이브러리
     m5stack/M5Module-LLM          ; LLM Module 드라이버
     bblanchon/ArduinoJson@^7.0.0  ; JSON 파싱
+    h2zero/NimBLE-Arduino@^1.4.2  ; BLE 통신 라이브러리
 ```
 
 ### 3. 빌드 설정
@@ -243,9 +260,11 @@ build_flags =
 - **StackFlow**: LLM Module 전용 AI 프레임워크
 
 ### 3. 통신 인터페이스
-- **내장**: Wi-Fi, Bluetooth 5.0
+- **내장**: Wi-Fi, BLE (Bluetooth Low Energy)
 - **유선**: UART, I2C, SPI, GPIO
+- **모바일 연동**: Android BLE App (Nordic UART Service)
 - **확장 가능**: LoRa, Zigbee, Ethernet (모듈 추가)
+- **제약 사항**: ESP32-S3는 Bluetooth Classic 미지원
 
 ## 보안 고려사항
 
@@ -276,21 +295,37 @@ build_flags =
 
 ## 버전 히스토리 및 로드맵
 
-### 현재 버전
+### 현재 버전 (2025-01-13 기준)
 - **하드웨어**: Core3 v1.0, LLM Module v1.0
-- **소프트웨어**: 
+- **펌웨어**: 
   - M5Unified v0.1.6
-  - M5Module-LLM v1.0.4
-  - 예제 애플리케이션 v1.0
+  - M5Module-LLM (최신)
+  - NimBLE-Arduino v1.4.2
+  - BLE 통신 구현 완료
+- **Android 앱**: 
+  - BLE Scanner & GATT Client 구현
+  - Real-time 메시지 교환 기능
+  - 패키지명: com.example.m5stackble
+- **개발 상태**: 
+  - ✅ ESP32-S3 BLE 구현 완료
+  - ✅ Android BLE 앱 구현 완료
+  - ✅ LLM 통합 및 실시간 통신 테스트 완료
+
+### 개발 완료 기능
+- **BLE 마이그레이션**: Bluetooth Classic → BLE 전환 (ESP32-S3 제약 해결)
+- **Nordic UART Service**: 표준 BLE 프로토콜 구현
+- **Cross-platform**: M5Stack ↔ Android 실시간 통신
+- **메시지 분할**: MTU 제한을 고려한 대용량 메시지 처리
 
 ### 향후 계획
-- **Q1 2025**: 더 큰 언어 모델 지원 (1.5B 파라미터)
+- **Q1 2025**: iOS 앱 개발 (Swift/SwiftUI)
 - **Q2 2025**: 비전-언어 모델 (VLM) 지원
-- **Q3 2025**: 엣지 파인튜닝 기능
+- **Q3 2025**: 음성 인터페이스 통합 (ASR/TTS)
 - **Q4 2025**: 멀티모달 AI 어시스턴트
 
 ---
 
-**문서 버전**: 1.0  
-**최종 수정**: 2025-10-12  
+**문서 버전**: 2.0  
+**최종 수정**: 2025-01-13  
 **작성자**: AI 개발팀  
+**주요 변경사항**: BLE 통신 및 Android 앱 통합 반영  
